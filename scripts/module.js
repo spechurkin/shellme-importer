@@ -2,6 +2,23 @@ import {importShellMeCharacter, validateShellMeData} from "./shellme-importer.js
 import {logAction, logError} from "./logger.js";
 
 Hooks.on("getActorSheetHeaderButtons", getActorSheetHeaderButtons);
+Hooks.on("getHeaderControlsCPRCharacterActorSheet", getActorSheetHeaderControls);
+Hooks.on("getHeaderControlsCPRMookActorSheet", getActorSheetHeaderControls);
+
+function getActorSheetHeaderControls(sheet, controls) {
+    if (game.system.id !== "cyberpunk-red-core" || !game.user.can("FILES_UPLOAD")) return;
+    if (controls.some((control) => control.action === "shellme-importer")) return;
+
+    controls.unshift({
+        action: "shellme-importer",
+        label: "ShellMeImporter.Button",
+        icon: "fa-solid fa-cloud-arrow-down",
+        onClick: () => {
+            logAction("Открыт выбор файла", actorDetails(sheet.actor));
+            return selectAndImportFile(sheet);
+        }
+    });
+}
 
 function getActorSheetHeaderButtons(sheet, buttons) {
     const {CPRCharacterActorSheet, CPRMookActorSheet} = game.cpr?.apps ?? {};

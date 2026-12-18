@@ -382,7 +382,7 @@ function actorUpdateData(data) {
     const update = {};
 
     for (const [shellName, systemName] of Object.entries(STAT_MAP)) {
-        const source = data.stats?.[shellName];
+        const source = data.splitStats?.[shellName] ?? data.stats?.[shellName];
         update[`system.stats.${systemName}.value`] = numberValue(source);
         if (shellName === "LUCK" || shellName === "EMP") {
             update[`system.stats.${systemName}.max`] = numberValue(source?.max ?? source);
@@ -395,7 +395,7 @@ function actorUpdateData(data) {
     update["system.derivedStats.humanity.max"] = numberValue(data.humanity?.max);
     update["system.improvementPoints.value"] = numberValue(data.improvementPoints?.current);
     update["system.reputation.value"] = numberValue(data.lifepath?.reputation);
-    update["system.wealth.value"] = numberValue(data.lifepath?.money);
+    update["system.wealth.value"] = numberValue(data.money ?? data.lifepath?.money);
     update["system.improvementPoints.transactions"] = [[
         `Установлено при импорте из ShellMe: ${numberValue(data.improvementPoints?.current)} ОУ.`,
         "ShellMe"
@@ -406,7 +406,7 @@ function actorUpdateData(data) {
         "ShellMe"
     ]];
     update["system.wealth.transactions"] = [[
-        `Установлено при импорте из ShellMe: ${numberValue(data.lifepath?.money)} eb.`,
+        `Установлено при импорте из ShellMe: ${numberValue(data.money ?? data.lifepath?.money)} eb.`,
         "ShellMe"
     ]];
 
@@ -430,7 +430,7 @@ function actorUpdateData(data) {
         rolePath: "roleLifepath"
     };
     for (const [shellName, systemName] of Object.entries(lifepathMap)) {
-        update[`system.lifepath.${systemName}`] = textToHtml(lifepath[shellName]);
+        update[`system.lifepath.${systemName}`] = textToHtml(shellName === "enemies" ? data.enemies ?? lifepath.enemies : lifepath[shellName]);
     }
 
     update["system.lifestyle.housing.description"] = textToHtml(lifepath.home);
@@ -441,22 +441,38 @@ function actorUpdateData(data) {
     const noteSections = [
         ["Критические травмы", data.criticalInjuries],
         ["Зависимости", data.dependencies],
-        ["Тяжёлое ранение", data.health?.heavy_injury],
-        ["Спасбросок", data.health?.saving_throw],
-        ["Боеприпасы", lifepath.ammo]
+        ["Тяжёлое ранение", data.health?.heavyInjury ?? data.health?.heavy_injury],
+        ["Спасбросок", data.health?.deathSave ?? data.health?.saving_throw],
+        ["Боеприпасы", data.ammo ?? lifepath.ammo],
+        ["Особая способность", data.specialAbility],
+        ["Дополнительные навыки", data.customSkills],
+        ["Кибердека", data.cyberdeckVisible ? data.cyberdeck : undefined]
     ];
     update["system.information.notes"] = noteSections
-        .filter(([, value]) => value !== "" && value !== null && value !== undefined)
-        .map(([label, value]) => `<p><strong>${label}:</strong><br>${textToHtml(value)}</p>`)
+        .map(([label, value]) => [label, textToHtml(value)])
+        .filter(([, value]) => value)
+        .map(([label, value]) => `<p><strong>${label}:</strong><br>${value}</p>`)
         .join("");
 
     return update;
 }
 
+const SKILL_SLUG_ALIASES = {
+    gambling: "Gamble",
+    art: "Paint/Draw/Sculpt",
+    "electronics-security": "Electronics/Security Tech"
+};
+
 function allShellMeSkills(data) {
-    return Object.values(data.skills ?? {})
-        .filter(Array.isArray)
-        .flat();
+    return Object.entries(data.skills ?? {}).flatMap(([key, value]) => {
+        if (Array.isArray(value)) return value;
+        const slug = key.split(".").pop();
+        const target = SKILL_SLUG_ALIASES[slug] ?? slug;
+        const entry = Object.entries(SKILL_NAME_MAP).find(([, english]) =>
+            normalize(english.replace(/\s*\(.*\)$/, "")) === normalize(target)
+        );
+        return [{name: entry?.[0] ?? target, level: value, children: data.subskills?.[key]}];
+    });
 }
 
 function findActorSkill(actor, ...names) {
@@ -554,7 +570,7 @@ async function quickInsertItemData(data) {
             missing.push(armorData.name);
             continue;
         }
-        const sp = numberValue(armorData.oc);
+        const sp = numberValue(armorData.sp ?? armorData.oc);
         const isShield = location === "shield";
         items.push(actorItemData(document, {
             penalty: numberValue(armorData.penalty),
@@ -575,7 +591,9 @@ async function quickInsertItemData(data) {
             missing.push(weapon.name);
             continue;
         }
-        const notes = [weapon.notes, weapon.ammo ? `Боеприпасы: ${weapon.ammo}` : ""]
+        const notes = [weapon.notes, weapon.damage ? `Урон: ${weapon.damage}` : "",
+            weapon.rof ? `Скорострельность: ${weapon.rof}` : "",
+            weapon.ammo ? `Боеприпасы: ${weapon.ammo}` : ""]
             .filter(Boolean)
             .join("\n");
         const itemData = actorItemData(document);
@@ -583,7 +601,8 @@ async function quickInsertItemData(data) {
         items.push(itemData);
     }
 
-    for (const equipment of data.lifepath?.equipment ?? []) {
+    for (const equipment of [...(data.gear ?? data.lifepath?.equipment ?? []), ...(Array.isArray(data.ammo) ? data.ammo : [])]) {
+        if (equipment?.id === "shellme-money") continue;
         const {name, quantity} = parseItemReference(equipment);
         if (!name) continue;
         const document = await findQuickInsertDocument(name, IMPORTABLE_ITEM_TYPES);
@@ -602,7 +621,10 @@ async function quickInsertItemData(data) {
         items.push(itemData);
     }
 
-    for (const cyberwareList of Object.values(data.cyberware ?? {})) {
+    const cyberwareLists = Array.isArray(data.cyberware)
+        ? [data.cyberware]
+        : Object.values(data.cyberware ?? {});
+    for (const cyberwareList of cyberwareLists) {
         if (!Array.isArray(cyberwareList)) continue;
         for (const cyberware of cyberwareList) {
             const name = typeof cyberware === "string"
@@ -615,7 +637,9 @@ async function quickInsertItemData(data) {
                 continue;
             }
             const info = typeof cyberware === "object"
-                ? cyberware.info ?? cyberware.description ?? cyberware.notes
+                ? [cyberware.info ?? cyberware.description ?? cyberware.notes,
+                    cyberware.humanityLoss ? `Потеря человечности: ${cyberware.humanityLoss}` : "",
+                    cyberware.slot ? `Слот: ${cyberware.slot}` : ""].filter(Boolean).join("\n")
                 : "";
             const itemData = actorItemData(document);
             itemDescriptionWithNote(itemData, info);
